@@ -79,6 +79,7 @@ typedef struct {
   float swr, r, x, swr_edge_lo, swr_edge_hi;   // swr: best (at the dip); r, x: at the dip
   float t_swr, t_r, t_x;       // at the target frequency (the big number and the impedance row)
   uint32_t f_dip, bw, target, f0, f1, band_lo, band_hi;
+  const char *mode;            // operating mode under TARGET (CW / SSB / ...), or NULL
   float curve[DT_CURVE_MAX];   // SWR across the sweep
   uint8_t curve_n;
   uint8_t stamp;               // DUDE APPROVED easter egg visible
@@ -152,6 +153,8 @@ void dt_screen_build(const dt_model_t *m);
 #define DT_MENU_ROW_H 36
 #define DT_CHECK_ROW_H    29                              // Antenna Check detail rows
 #define DT_CHECK_TARGET_Y (DT_STATUS_H + 100 + 4 * DT_CHECK_ROW_H)   // the TARGET row
+#define DT_CHECK_MODE_H   24                              // indented MODE sub-row under TARGET
+#define DT_CHECK_MODE_Y   (DT_CHECK_TARGET_Y + DT_CHECK_ROW_H)
 #define DT_CABLE_LEN_H    100                             // Cable Check length card
 #define DT_CABLE_COAX_Y   (DT_STATUS_H + DT_CABLE_LEN_H)  // the COAX row under it
 // Coax row under a touch while the selector is open: 0..n-1,

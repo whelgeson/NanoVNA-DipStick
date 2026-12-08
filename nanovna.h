@@ -1019,11 +1019,35 @@ typedef struct {
 #define DT_BAND_VU_FIRST   10   // 6m, 2m, 1.25m, 70cm, 33cm, 23cm
 #define DT_BAND_LORA_FIRST 16   // LoRa 433 / 868 / 915
 #define DT_BAND_SVC_FIRST  19   // Airband, MURS, Marine, GMRS/FRS, CB
-extern const dt_band_t dt_bands[DT_BAND_COUNT];
+// Antenna Check operating mode: TARGET snaps to the midpoint of that
+// mode's IARU segment for the current band and ITU region.
+enum {
+  DT_MODE_BAND = 0,   // whole-band center (default)
+  DT_MODE_CW,
+  DT_MODE_DIGI,
+  DT_MODE_SSB,
+  DT_MODE_AM,
+  DT_MODE_FM,
+  DT_MODE_COUNT
+};
+// ITU regions for band edges and MODE targets (IARU R1 / R2 / R3)
+enum { DT_ITU_R1 = 1, DT_ITU_R2 = 2, DT_ITU_R3 = 3 };
+extern const dt_band_t dt_bands[DT_BAND_COUNT];  // Region 2 base; use dt_band_lo/hi for edges
 extern freq_t dt_target_freq;
 extern int8_t dt_band;
+extern int8_t dt_mode;
+extern int8_t dt_itu;                        // DT_ITU_R1 .. DT_ITU_R3
 void dt_enter(void);
 int  dt_select_band(int b);
+freq_t dt_band_lo(int b);                    // band edge for the current ITU region
+freq_t dt_band_hi(int b);
+freq_t dt_band_center(int b);
+const char *dt_mode_name(int mode);
+freq_t dt_mode_target(int band, int mode);   // 0 = mode not used on this band
+void dt_mode_apply(void);                    // set dt_target_freq from band + mode
+int  dt_mode_cycle(int dir);                 // next available mode, apply it
+const char *dt_itu_name(int region);
+void dt_itu_apply(int region);               // set region and refresh MODE target
 int  dt_import_old_cal(void);
 int  dt_cal_repair(void);
 uint32_t dt_old_checksum(const uint32_t *p, uint32_t len);

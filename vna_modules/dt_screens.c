@@ -176,10 +176,13 @@ static void soft_keys(const dt_model_t *m) {
 }
 
 // Row with a label on the left and a value on the right
-static void row(int y, int h, const char *label, const char *value, dt_color_t vc) {
-  dt_text(18, y + (h - dt_font_body.height) / 2, &dt_font_body, T->muted, DT_LEFT, label);
+static void row_at(int y, int h, int lx, const char *label, const char *value, dt_color_t vc) {
+  dt_text(lx, y + (h - dt_font_body.height) / 2, &dt_font_body, T->muted, DT_LEFT, label);
   if (value) dt_text(DT_W - 14, y + (h - dt_font_body.height) / 2, &dt_font_body, vc, DT_RIGHT, value);
   dt_hline(0, y + h - 1, DT_W, 1, T->rule);
+}
+static void row(int y, int h, const char *label, const char *value, dt_color_t vc) {
+  row_at(y, h, 18, label, value, vc);
 }
 
 // Highlighted row background with the accent bar on the left
@@ -319,9 +322,9 @@ static void build_list(const dt_model_t *m, int row_h) {
 // Antenna check
 //------------------------------------------------------------------------------
 #define G_X 12
-#define G_Y 322
+#define G_Y 336                              // room for the MODE sub-row above the graph
 #define G_W 296
-#define G_H 100
+#define G_H 92
 
 static int graph_x(const dt_model_t *m, uint32_t f) {
   if (m->f1 <= m->f0) return G_X;
@@ -396,6 +399,8 @@ static void build_check(const dt_model_t *m) {
   y += rh;
   dt_fmt_freq(b2, m->target);
   row(y, rh, "TARGET", dt_strdup(b2), T->accent_text); y += rh;
+  // MODE is a sub of TARGET: indented, snaps the target into that band-plan segment
+  row_at(y, DT_CHECK_MODE_H, 32, "MODE", m->mode ? m->mode : "-", T->accent_text); y += DT_CHECK_MODE_H;
   // Action row: trim hint
   int ah = 41;
   if (m->uncal) {

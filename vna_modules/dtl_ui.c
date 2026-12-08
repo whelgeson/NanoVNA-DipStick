@@ -13,11 +13,13 @@
 
 // Settings kept in the config's spare bytes (same places as the H4 build)
 #define L_CFG_FLAGS  config._reserved[1]
-#define L_CFG_BAND   config._reserved[2]   // last band used + 1 (0 = none)
+#define L_CFG_BAND   config._reserved[2]   // last band used + 1 (0 = none); bit7 ITU with FLAGS 0x04
 #define L_CFG_COAX   config._reserved[0]   // Cable Check coax type (the H4 keeps its theme here; Lite has none)
 #define L_FLAG_ROT_ALT 0x01                // the other portrait orientation
 #define L_FLAG_JOG_REV 0x02                // jog direction reversed
+#define L_FLAG_ITU0    0x04                // ITU region bit 0 (shared with H4)
 #define L_FLAG_METRES  0x20
+#define L_BAND_ITU1    0x80
 
 // Portrait: the panel is turned a quarter turn (MADCTL), so the screen is
 // LCD_HEIGHT wide and LCD_WIDTH tall. Same rotation values as the H4 build.
@@ -44,10 +46,23 @@ void lcd_set_rotation(uint8_t r);
 #define C_KEY    RGB565(40, 40, 40)
 
 enum { LV_MENU, LV_CHECK, LV_BANDS, LV_TUNE, LV_CHART, LV_CABLE, LV_COAX, LV_CAL_SETUP, LV_CAL_STEP, LV_CAL_DONE, LV_ABOUT };
-enum { LM_CHECK, LM_TUNE, LM_CHART, LM_CABLE, LM_COAX, LM_CAL, LM_GEN, LM_ROT, LM_JOG, LM_TOUCH, LM_DFU, LM_ABOUT, LM_COUNT };
+enum { LM_CHECK, LM_TUNE, LM_CHART, LM_CABLE, LM_COAX, LM_CAL, LM_GEN, LM_ROT, LM_JOG, LM_ITU, LM_TOUCH, LM_DFU, LM_ABOUT, LM_COUNT };
 static const char *const l_menu[LM_COUNT] = {
-  "Antenna Check", "Tune Mode", "SWR Chart", "Cable Check", "Coax Test", "Calibrate", "Generator", "Screen", "Jog", "Touch cal", "Firmware update", "About"
+  "Antenna Check", "Tune Mode", "SWR Chart", "Cable Check", "Coax Test", "Calibrate", "Generator", "Screen", "Jog", "ITU region", "Touch cal", "Firmware update", "About"
 };
+
+static int l_itu_load(void) {
+  int c = 0;
+  if (L_CFG_FLAGS & L_FLAG_ITU0) c |= 1;
+  if (L_CFG_BAND & L_BAND_ITU1) c |= 2;
+  if (c < DT_ITU_R1 || c > DT_ITU_R3) return DT_ITU_R2;
+  return c;
+}
+static void l_itu_store(int r) {
+  if (r < DT_ITU_R1 || r > DT_ITU_R3) r = DT_ITU_R2;
+  if (r & 1) L_CFG_FLAGS |= L_FLAG_ITU0; else L_CFG_FLAGS &= (uint8_t)~L_FLAG_ITU0;
+  if (r & 2) L_CFG_BAND |= L_BAND_ITU1; else L_CFG_BAND &= (uint8_t)~L_BAND_ITU1;
+}
 
 typedef struct { const char *name; freq_t lo, hi; uint8_t slot; } l_calrange_t;
 static const l_calrange_t l_cal_ranges[] = {
@@ -259,7 +274,10 @@ static void l_go(uint8_t v, uint8_t sel) {
 static void l_open_band(int b) {
   dt_enter();
   dt_select_band(b);
-  if (L_CFG_BAND != b + 1) { L_CFG_BAND = b + 1; config_save(); }
+  if ((L_CFG_BAND & 0x1F) != b + 1) {
+    L_CFG_BAND = (uint8_t)((L_CFG_BAND & ~0x1F) | ((b + 1) & 0x1F));
+    config_save();
+  }
   L.have = false;
   L.marker = sweep_points / 2;
 }
@@ -279,7 +297,7 @@ static void l_tune_apply(void) {
 }
 
 static void l_tune_open(void) {
-  freq_t f = dt_band >= 0 ? (dt_target_freq ? dt_target_freq : dt_bands[dt_band].lo + (dt_bands[dt_band].hi - dt_bands[dt_band].lo) / 2) : 14200000;
+  freq_t f = dt_band >= 0 ? (dt_target_freq ? dt_target_freq : dt_band_center(dt_band)) : 14200000;
   if (L.have && (L.res.flags & 0x80) && !(L.res.flags & 0x40) && L.res.f_dip >= frequency0 && L.res.f_dip <= frequency1) f = L.res.f_dip;
   L.tune_step = f >= 100000000 ? 2 : 1;
   freq_t st = l_tune_steps[L.tune_step];
@@ -456,6 +474,7 @@ static const char *l_menu_value(int i) {
   if (i == LM_GEN) return gen[config._band_mode % 3];
   if (i == LM_ROT) return (L_CFG_FLAGS & L_FLAG_ROT_ALT) ? "turned" : "ports up";
   if (i == LM_JOG) return (L_CFG_FLAGS & L_FLAG_JOG_REV) ? "reversed" : "normal";
+  if (i == LM_ITU) return dt_itu_name(dt_itu);
   if (i == LM_DFU) return L.dfu_armed ? "press again" : "DFU mode";
   return NULL;
 }
@@ -528,7 +547,11 @@ static void l_check_screen(void) {
     l_row(y, "Z AT TARGET", b, C_TEXT); y += 14;
   } else y += 28;
   l_fmt_mhz(b, sizeof b, target);
-  l_row(y, "TARGET", b, C_ACCENT); y += 20;
+  l_row(y, "TARGET", b, C_ACCENT); y += 14;
+  // MODE sits under TARGET; tap it to step the band-plan segment
+  l_text(16, y, 0, 1, C_MUTED, C_BG, "MODE");
+  l_textf(L_W - 8, y, 2, 1, C_ACCENT, C_BG, 120, dt_band >= 0 ? dt_mode_name(dt_mode) : "-");
+  y += 16;
   // Trim advice
   const char *sub = "";
   pixel_t ac = C_MUTED;
@@ -547,7 +570,7 @@ static void l_check_screen(void) {
   l_textf(8, y, 0, 2, ac, C_BG, L_W - 16, b);
   l_textf(8, y + 24, 0, 1, C_MUTED, C_BG, L_W - 16, sub);
   // SWR across the band, 1:1 to 3:1, with the target marked
-  int gx = 20, gy = 178, gw = L_W - 28, gh = 90;
+  int gx = 20, gy = 188, gw = L_W - 28, gh = 80;
   const int16_t grid[2] = {(int16_t)(gy + gh - 1), (int16_t)(gy + gh / 2)};   // 1:1, 2:1
   const pixel_t gcol[2] = {C_LINE, C_LINE};
   if (!l_live) {
@@ -860,6 +883,15 @@ static void l_select(void) {
         case LM_GEN:   config._band_mode = (config._band_mode + 1) % 3; si5351_set_band_mode(config._band_mode); config_save(); L.dirty = true; break;
         case LM_ROT:   L_CFG_FLAGS ^= L_FLAG_ROT_ALT; config_save(); l_rotate(); L.dirty = true; break;
         case LM_JOG:   L_CFG_FLAGS ^= L_FLAG_JOG_REV; config_save(); L.dirty = true; break;
+        case LM_ITU: {
+          int r = dt_itu >= DT_ITU_R3 ? DT_ITU_R1 : dt_itu + 1;
+          l_itu_store(r);
+          dt_itu_apply(r);
+          if (dt_band >= 0) dt_select_band(dt_band);
+          config_save();
+          L.dirty = true;
+          break;
+        }
         case LM_TOUCH: lcd_set_rotation(0); ui_touch_cal_exec(); l_rotate(); L.dirty = true; break;   // touch cal runs in landscape
         case LM_DFU:                                 // first press asks, second goes dark for a flash
           if (!L.dfu_armed) { L.dfu_armed = 1; L.dirty = true; break; }
@@ -986,6 +1018,11 @@ static void l_touch(int x, int y) {
     return;
   }
   if (L.view == LV_ABOUT) { if (L.about_taps < 5 && ++L.about_taps == 5) L.dirty = true; return; }
+  if (L.view == LV_CHECK) {
+    // TARGET at y=116, MODE just under it (same layout as l_check_screen)
+    if (y >= 116 && y < 130) { dt_mode_apply(); L.dirty = true; return; }
+    if (y >= 130 && y < 146) { dt_mode_cycle(1); L.dirty = true; return; }
+  }
   if (L.view == LV_COAX && L.cx_step == 0 && y >= 108 && y < 136) {   // tap STEP: 0.1, 1, 10
     L.cx_lstep = (L.cx_lstep + 1) % 3; L.live = true; return;
   }
@@ -1047,7 +1084,8 @@ void dt_ui_enter(void) {
 }
 
 void dt_ui_start(void) {
+  dt_itu_apply(l_itu_load());
   dt_ui_enter();
-  int b = (int)L_CFG_BAND - 1;
+  int b = (int)(L_CFG_BAND & 0x1F) - 1;
   if (b >= 0 && b < DT_BAND_COUNT && dt_band_cal_slot(b) >= 0) { l_open_band(b); l_go(LV_CHECK, 0); }
 }

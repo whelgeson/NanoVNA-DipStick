@@ -69,8 +69,17 @@ typedef struct { freq_t lo, hi; const char *name; } dt_band_t;
 #define DT_BAND_VU_FIRST   10
 #define DT_BAND_LORA_FIRST 16
 #define DT_BAND_SVC_FIRST  19
+enum {
+  DT_MODE_BAND = 0, DT_MODE_CW, DT_MODE_DIGI, DT_MODE_SSB, DT_MODE_AM, DT_MODE_FM, DT_MODE_COUNT
+};
+enum { DT_ITU_R1 = 1, DT_ITU_R2 = 2, DT_ITU_R3 = 3 };
 typedef struct { uint8_t flags, stamp; float swr, r, x; freq_t f_dip, bw_lo, bw_hi; } dt_result_t;
 extern const dt_band_t dt_bands[DT_BAND_COUNT];
+extern int8_t dt_mode;
+extern int8_t dt_itu;
+freq_t dt_band_lo(int b);
+freq_t dt_band_hi(int b);
+freq_t dt_band_center(int b);
 
 typedef struct {
   freq_t _cal_frequency0, _cal_frequency1, _frequency0, _frequency1;
@@ -368,7 +377,16 @@ int main(void) {
   expect("trim hint is SHORTEN (dip below target)", M.f_dip < M.target);
   shot("check_20m");
   freq_t t0 = dt_target_freq; jog(1); expect("jog moves target up", dt_target_freq > t0);
-  tap(160, DT_CHECK_TARGET_Y + 10); expect("tapping TARGET resets to band center", dt_target_freq == 14175000);
+  tap(160, DT_CHECK_TARGET_Y + 10); expect("tapping TARGET resets to mode center", dt_target_freq == 14175000);
+  dt_build_model(); expect("MODE starts as BAND", M.mode && !strcmp(M.mode, "BAND"));
+  tap(160, DT_CHECK_MODE_Y + 10); dt_build_model();
+  expect("tap MODE -> CW", dt_mode == DT_MODE_CW && dt_target_freq == 14035000 && M.mode && !strcmp(M.mode, "CW"));
+  tap(160, DT_CHECK_MODE_Y + 10); dt_build_model();
+  expect("tap MODE -> DIGITAL", dt_mode == DT_MODE_DIGI && dt_target_freq == 14082500);
+  tap(160, DT_CHECK_MODE_Y + 10); dt_build_model();
+  expect("tap MODE -> SSB", dt_mode == DT_MODE_SSB && dt_target_freq == 14250000 && M.mode && !strcmp(M.mode, "SSB"));
+  tap(160, DT_CHECK_TARGET_Y + 10); expect("TARGET snaps back to SSB center", dt_target_freq == 14250000);
+  dt_mode = DT_MODE_BAND; dt_mode_apply();
   dt_build_model(); expect("keys: down, BAND, up, SAVE, MENU", !strcmp(M.keys[0], DT_KEY_DOWN) && !strcmp(M.keys[1], "BAND") &&
          !strcmp(M.keys[2], DT_KEY_UP) && !strcmp(M.keys[3], "SAVE") && !strcmp(M.keys[4], "MENU"));
   printf("4a. Band up / down\n");
@@ -592,6 +610,12 @@ int main(void) {
   jog(1); expect_view(V_SETTINGS, S_REF); dt_build_model(); expect("Reference 50 ohm", !strcmp(M.items[S_REF].value, "50 " OHM));
   push(); dt_build_model(); expect("Reference 75 ohm", (DT_CFG_FLAGS & DT_FLAG_Z75) && !strcmp(M.items[S_REF].value, "75 " OHM) && M.z75);
   push(); expect("back to 50 ohm", !(DT_CFG_FLAGS & DT_FLAG_Z75));
+  jog(1); expect_view(V_SETTINGS, S_ITU); dt_build_model(); expect("ITU starts Region 2", dt_itu == DT_ITU_R2 && !strcmp(M.items[S_ITU].value, "Region 2"));
+  push(); dt_build_model(); expect("ITU -> Region 3", dt_itu == DT_ITU_R3 && dt_band_hi(3) == 7200000 && !strcmp(M.items[S_ITU].value, "Region 3"));
+  push(); dt_build_model(); expect("ITU -> Region 1", dt_itu == DT_ITU_R1 && dt_band_hi(1) == 3800000 && dt_band_lo(0) == 1810000);
+  { dt_mode = DT_MODE_SSB; dt_select_band(5); expect("R1 20m SSB midpoint", dt_target_freq == 14231000); }
+  push(); dt_build_model(); expect("ITU wraps to Region 2", dt_itu == DT_ITU_R2 && dt_band_hi(3) == 7300000);
+  { dt_mode = DT_MODE_SSB; dt_select_band(5); expect("R2 20m SSB midpoint", dt_target_freq == 14250000); dt_mode = DT_MODE_BAND; dt_mode_apply(); }
   jog(1); expect_view(V_SETTINGS, S_GEN); dt_build_model(); expect("generator chip shown", !strcmp(M.items[S_GEN].value, "Si5351"));
   push(); dt_build_model(); expect("generator chip MS5351, applied", config._band_mode == 1 && band_mode_set == 1 && !strcmp(M.items[S_GEN].value, "MS5351"));
   push(); push(); expect("cycles back to Si5351", config._band_mode == 0 && band_mode_set == 0);
@@ -632,7 +656,7 @@ int main(void) {
   key(3); expect_view(V_MENU, M_RX);
   dt_go(V_CHART, 0); long_push(); expect_view(V_MENU, M_RX);
   { int b = dt_band; dt_band = -1; dt_go(V_MENU, M_SMITH); push(); expect_view(V_GROUPS, 0); dt_band = b; }
-  expect("no Classic Mode in the menu", M_COUNT == 11 && S_COUNT == 11);
+  expect("no Classic Mode in the menu", M_COUNT == 11 && S_COUNT == 12);
   DT_CFG_FLAGS |= DT_FLAG_CLASSIC; dt_ui_start(); expect("power-on starts DipStick even with the old Classic flag set", U.active);
   DT_CFG_FLAGS &= ~DT_FLAG_CLASSIC;
   expect("later starts do not import again", import_calls == 1);

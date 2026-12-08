@@ -69,8 +69,17 @@ typedef struct { freq_t lo, hi; const char *name; } dt_band_t;
 #define DT_BAND_VU_FIRST   10
 #define DT_BAND_LORA_FIRST 16
 #define DT_BAND_SVC_FIRST  19
+enum {
+  DT_MODE_BAND = 0, DT_MODE_CW, DT_MODE_DIGI, DT_MODE_SSB, DT_MODE_AM, DT_MODE_FM, DT_MODE_COUNT
+};
+enum { DT_ITU_R1 = 1, DT_ITU_R2 = 2, DT_ITU_R3 = 3 };
 typedef struct { uint8_t flags, stamp; float swr, r, x; freq_t f_dip, bw_lo, bw_hi; } dt_result_t;
 extern const dt_band_t dt_bands[DT_BAND_COUNT];
+extern int8_t dt_mode;
+extern int8_t dt_itu;
+freq_t dt_band_lo(int b);
+freq_t dt_band_hi(int b);
+freq_t dt_band_center(int b);
 
 typedef struct {
   freq_t _cal_frequency0, _cal_frequency1, _frequency0, _frequency1;

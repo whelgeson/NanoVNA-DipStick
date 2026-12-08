@@ -19,10 +19,10 @@ void lcd_set_flip(bool flip);
 // Settings kept in the config's spare bytes, so the config layout does not change
 #define DT_CFG_THEME     config._reserved[0]
 #define DT_CFG_FLAGS     config._reserved[1]
-#define DT_CFG_BAND      config._reserved[2]   // bits 0-4: last band used + 1 (0 = none). Bits 5-6: custom VF
+#define DT_CFG_BAND      config._reserved[2]   // bits 0-4: last band used + 1 (0 = none). Bits 5-6: custom VF. Bit 7: ITU
 #define DT_FLAG_ROT_ALT  0x01
 #define DT_FLAG_JOG_REV  0x02
-#define DT_FLAG_CLASSIC  0x04      // old: start in Classic Mode (Classic is gone; ignored)
+#define DT_FLAG_ITU0     0x04      // ITU region bit 0 (was Classic Mode; ignored legacy bit reused)
 #define DT_FLAG_IMPORTED 0x08      // stock-layout calibrations already looked for
 #define DT_FLAG_METRES   0x20      // Cable Check in metres (default feet)
 #define DT_FLAG_VF_CUSTOM 0x40     // Cable Check uses a typed velocity factor, not a coax in the list
@@ -33,10 +33,14 @@ void lcd_set_flip(bool flip);
 //   bit 4     DT_FLAG_VF_B4
 //   bit 5     DT_CFG_BAND bit 0x20
 //   bit 6     DT_CFG_BAND bit 0x40
+// ITU region (1/2/3) is packed as: FLAGS bit 0x04 = bit0, BAND bit 0x80 = bit1.
+// Stored 0 (virgin) means Region 2; stored 1/2/3 are Region 1/2/3.
 #define DT_BAND_MASK     0x1F
 #define DT_BAND_VF_MASK  0x60
+#define DT_BAND_ITU1     0x80
 #define DT_BAND_NUM      (DT_CFG_BAND & DT_BAND_MASK)
 #define DT_SET_BAND(n)   (DT_CFG_BAND = (uint8_t)((DT_CFG_BAND & ~DT_BAND_MASK) | ((n) & DT_BAND_MASK)))
+#define DT_FLAG_CLASSIC  DT_FLAG_ITU0   // old name kept for the sim's legacy-flag test
 // Theme byte: low nibble theme, high nibble Cable Check coax type
 #define DT_THEME_IDX     ((DT_CFG_THEME & 0x0F) % DT_THEME_COUNT)
 #define DT_COAX_IDX      ((DT_CFG_THEME >> 4) % DT_COAX_COUNT)
@@ -72,7 +76,21 @@ static const struct { const char *name; freq_t f; } dt_loss_tbl[] = {
 
 enum { M_CHECK, M_MULTI, M_TUNE, M_CABLE, M_COAXT, M_SAVED, M_SWR, M_SMITH, M_RX, M_CAL, M_SETTINGS, M_COUNT };
 // Settings entries
-enum { S_THEME, S_BRIGHT, S_SCREEN, S_JOG, S_TOUCH, S_REF, S_GEN, S_BACKUP, S_RESTORE, S_DFU, S_ABOUT, S_COUNT };
+enum { S_THEME, S_BRIGHT, S_SCREEN, S_JOG, S_TOUCH, S_REF, S_ITU, S_GEN, S_BACKUP, S_RESTORE, S_DFU, S_ABOUT, S_COUNT };
+
+// ITU region packed in FLAGS bit0x04 + BAND bit0x80; virgin 0 = Region 2
+static int dt_itu_load(void) {
+  int c = 0;
+  if (DT_CFG_FLAGS & DT_FLAG_ITU0) c |= 1;
+  if (DT_CFG_BAND & DT_BAND_ITU1) c |= 2;
+  if (c < DT_ITU_R1 || c > DT_ITU_R3) return DT_ITU_R2;
+  return c;
+}
+static void dt_itu_store(int r) {
+  if (r < DT_ITU_R1 || r > DT_ITU_R3) r = DT_ITU_R2;
+  if (r & 1) DT_CFG_FLAGS |= DT_FLAG_ITU0; else DT_CFG_FLAGS &= (uint8_t)~DT_FLAG_ITU0;
+  if (r & 2) DT_CFG_BAND |= DT_BAND_ITU1; else DT_CFG_BAND &= (uint8_t)~DT_BAND_ITU1;
+}
 
 typedef struct { const char *name, *span; freq_t lo, hi; uint8_t slot; } dt_calrange_t;
 static const dt_calrange_t dt_cal_ranges[] = {
@@ -187,9 +205,9 @@ static const char *dt_slot_name(int slot) {
 }
 
 static void dt_view_range(int b, freq_t *lo, freq_t *hi) {
-  freq_t m = (dt_bands[b].hi - dt_bands[b].lo) / 2;
-  *lo = dt_bands[b].lo - m;
-  *hi = dt_bands[b].hi + m;
+  freq_t m = (dt_band_hi(b) - dt_band_lo(b)) / 2;
+  *lo = dt_band_lo(b) - m;
+  *hi = dt_band_hi(b) + m;
 }
 
 static void dt_tune_leave(void);
@@ -343,7 +361,8 @@ static const char *dt_help_text(uint8_t view) {
   case V_MENU:     return "#GETTING AROUND\nRoll the jog to move (hold it to keep going), push it to open. Hold the push to go back. You can also tap rows and the keys along the bottom. Tap a title with a ? for its help page.\n"
                           "#FIRST TIME\nCalibrate once per range with the OPEN, SHORT and LOAD from the box. Until then the built-in STARTER calibrations give rough readings.";
   case V_CHECK:    return "#ANTENNA CHECK\nThe big number is the SWR at your TARGET frequency, rated GOOD / OK / HIGH and in stars. BEST SWR shows the lowest point of the sweep and where it is.\n"
-                          "#TRIMMING\nSHORTEN means the dip is below your target: the antenna is too long. LENGTHEN means it is too short. Roll the jog to move the target, tap TARGET to reset it.\n"
+                          "#TARGET AND MODE\nMODE picks what you want to do on this band (CW, DIGITAL, SSB, AM, FM). The target snaps to the middle of that slice of the IARU band plan for your ITU region (set in Settings). Tap MODE to step through the modes this band uses, tap TARGET to put it back on the mode's center, or roll the jog to nudge it.\n"
+                          "#TRIMMING\nSHORTEN means the dip is below your target: the antenna is too long. LENGTHEN means it is too short.\n"
                           "#KEYS\nThe arrows step to the next band, BAND opens the list, SAVE keeps the result to compare later.";
   case V_MULTI:    return "#MULTI-BAND SCAN\nSweeps every band of a group, one at a time, and shows the best SWR and its frequency in each. Good for fan dipoles, EFHWs and verticals.\nGROUP picks HF, VHF/UHF, LoRa or other services. Select a band to open it in Antenna Check.";
   case V_COAXT:    return "#COAX TEST\nMeasures a cable's impedance (Z0) and, if you know its real length, its velocity factor (VF). Handy for unmarked coax and home-made lines.\n"
@@ -358,6 +377,7 @@ static const char *dt_help_text(uint8_t view) {
                           "On the Smith chart the green circle is SWR 2:1: inside it is under 2.";
   case V_SAVED:    return "#SAVED RESULTS\nResults you saved in Antenna Check. Select one to lay its curve under a live sweep and see what your last change did.";
   case V_SETTINGS: return "#SETTINGS\nReference 75 " OHM " is for TV coax and 75 " OHM " antennas: SWR and the Smith chart are worked out against 75 " OHM ". Calibrate with your normal 50 " OHM " LOAD as usual.\n"
+                          "#ITU REGION\nPicks the IARU band plan for Antenna Check MODE targets and for band edges that differ by region (40m, 80m, 160m, 2m, 70cm). Region 2 is the Americas default.\n"
                           "Back up to SD copies every calibration to the card's DIPSTICK folder.";
   }
   return NULL;
@@ -423,7 +443,8 @@ static void dt_build_model(void) {
     }
     M.f0 = frequency0; M.f1 = frequency1;
     M.target = dt_target_freq ? dt_target_freq : get_sweep_frequency(ST_CENTER);
-    if (dt_band >= 0) { M.band_lo = dt_bands[dt_band].lo; M.band_hi = dt_bands[dt_band].hi; }
+    M.mode = dt_band >= 0 ? dt_mode_name(dt_mode) : NULL;
+    if (dt_band >= 0) { M.band_lo = dt_band_lo(dt_band); M.band_hi = dt_band_hi(dt_band); }
     if (U.have) {
       M.flags = U.res.flags; M.swr = U.res.swr; M.r = U.res.r; M.x = U.res.x;
       M.f_dip = U.res.f_dip; M.bw = U.res.bw_hi - U.res.bw_lo;
@@ -512,7 +533,7 @@ static void dt_build_model(void) {
     M.cal_name = dt_cal_name; M.cal_lo = cal_frequency0; M.cal_hi = cal_frequency1; M.cal_points = cal_sweep_points;
     int first = -1, last = -1;
     for (int b = 0; b < DT_BAND_COUNT && M.cal_band_n < 12; b++)
-      if (dt_bands[b].lo >= cal_frequency0 && dt_bands[b].hi <= cal_frequency1) {
+      if (dt_band_lo(b) >= cal_frequency0 && dt_band_hi(b) <= cal_frequency1) {
         M.cal_band_list[M.cal_band_n++] = dt_bands[b].name;
         if (first < 0) first = b;
         last = b;
@@ -543,6 +564,7 @@ static void dt_build_model(void) {
                                                      U.sel == S_RESTORE && U.sd_msg ? U.sd_msg : "replaces slots";
     M.items[S_RESTORE].value_warn = U.sd_armed;
     M.items[S_REF].label = "Reference";             M.items[S_REF].value = (DT_CFG_FLAGS & DT_FLAG_Z75) ? "75 " OHM : "50 " OHM;
+    M.items[S_ITU].label = "ITU region";            M.items[S_ITU].value = dt_itu_name(dt_itu);
     { static const char *const gen[3] = {"Si5351", "MS5351", "SWC5351"};
       M.items[S_GEN].label = "Generator chip";      M.items[S_GEN].value = gen[config._band_mode < 3 ? config._band_mode : 0]; }
     M.items[S_DFU].label = "Firmware update";       M.items[S_DFU].value = U.dfu_armed ? "press again" : "DFU mode";
@@ -554,6 +576,7 @@ static void dt_build_model(void) {
            : U.sel == S_GEN ? "Must match the H4's oscillator chip (most new ones are MS5351). Wrong = bad readings above 300 MHz."
            : U.sel == S_DFU ? "Press twice: the screen goes dark, ready for a new firmware over USB. Switch off and on to cancel."
            : U.sel == S_REF ? "75 " OHM " for TV coax and 75 " OHM " antennas. Calibrate with the usual 50 " OHM " LOAD."
+           : U.sel == S_ITU ? "IARU Region 1 Europe/Africa, 2 Americas, 3 Asia-Pacific. Sets Antenna Check MODE targets and band edges."
            : "CHANGE steps through each setting. Screen: pick Flipped if the picture is upside down with the ports on top.";
     dt_set_keys("UP", "DOWN", "BACK", "CHANGE");
     break;
@@ -569,7 +592,7 @@ static void dt_build_model(void) {
     M.cal = U.tune_cal >= 0;
     M.uncal = U.tune_cal < 0;
     for (int b = 0; b < DT_BAND_COUNT; b++)
-      if (U.tune_f >= dt_bands[b].lo && U.tune_f <= dt_bands[b].hi) { M.band = dt_bands[b].name; break; }
+      if (U.tune_f >= dt_band_lo(b) && U.tune_f <= dt_band_hi(b)) { M.band = dt_bands[b].name; break; }
     M.tune_f = U.tune_f; M.tune_step = dt_tune_steps[U.tune_step];
     if (U.tune_have) {
       M.flags = DTM_VALID | (U.tune_swr > 50.0f || U.tune_swr != U.tune_swr ? DTM_OPEN : 0);
@@ -587,7 +610,7 @@ static void dt_build_model(void) {
     M.band = dt_band >= 0 ? dt_bands[dt_band].name : NULL;
     M.cal = dt_cal_state();
     M.f0 = frequency0; M.f1 = frequency1;
-    if (dt_band >= 0) { M.band_lo = dt_bands[dt_band].lo; M.band_hi = dt_bands[dt_band].hi; }
+    if (dt_band >= 0) { M.band_lo = dt_band_lo(dt_band); M.band_hi = dt_band_hi(dt_band); }
     if (U.have && sweep_points >= 2) {
       int n = DT_CHART_MAX, best = 0;
       float bs = INFINITY;
@@ -633,7 +656,7 @@ static void dt_build_model(void) {
     M.cab_loss_hf = U.cab_loss_hf; M.cab_loss_vhf = U.cab_loss_vhf;
     if (U.cab_band >= 0 && U.cab_loss_band >= 0) {
       M.cab_band = dt_bands[U.cab_band].name; M.cab_loss_band = U.cab_loss_band;
-      M.cab_band_hf = dt_bands[U.cab_band].hi < 45000000;
+      M.cab_band_hf = dt_band_hi(U.cab_band) < 45000000;
     }
     M.coax_open = U.cab_pick && !U.vf_edit;
     M.coax_n = DT_COAX_COUNT < DT_COAX_LIST_MAX ? DT_COAX_COUNT : DT_COAX_LIST_MAX;
@@ -838,6 +861,7 @@ void dt_ui_enter(void) {
 
 void dt_ui_start(void) {
   DT_LOG("dt start flags %x band %d", DT_CFG_FLAGS, DT_CFG_BAND);
+  dt_itu_apply(dt_itu_load());                     // band edges + MODE table for the saved region
   // Once: bring over calibrations from the stock layout (factory or DipStick 0.6)
   if (!(DT_CFG_FLAGS & DT_FLAG_IMPORTED)) {
     DT_CFG_FLAGS |= DT_FLAG_IMPORTED;              // marked first: never retried, even if it fails
@@ -973,7 +997,7 @@ static void dt_cable_losses(void) {
   for (int i = 0; i < DT_LOSS_TBL; i++)
     if (dt_loss_tbl[i].f >= frequency0 && dt_loss_tbl[i].f <= frequency1) U.cab_tbl[i] = dt_cable_loss_at(dt_loss_tbl[i].f);
   if (dt_band >= 0) {
-    freq_t f = dt_bands[dt_band].lo + (dt_bands[dt_band].hi - dt_bands[dt_band].lo) / 2;
+    freq_t f = dt_band_center(dt_band);
     if (f >= frequency0 && f <= frequency1) { U.cab_loss_band = dt_cable_loss_at(f); U.cab_band = dt_band; }
   }
 }
@@ -1139,7 +1163,7 @@ static void dt_multi_scan(void) {
     U.multi_state[i] = 3;
     dt_render();
     if (slot != loaded) { load_properties(slot); loaded = slot; }
-    dt_sweep_now(dt_bands[b].lo, dt_bands[b].hi, 51);
+    dt_sweep_now(dt_band_lo(b), dt_band_hi(b), 51);
     int imin = 0;
     float smin = INFINITY;
     for (int k = 0; k < sweep_points; k++) {
@@ -1278,7 +1302,7 @@ static void dt_open_band(int b) {
     dt_band = b;
     int sel = 3;
     for (int i = 0; i < DT_CAL_PRESETS; i++)
-      if (dt_bands[b].lo >= dt_cal_ranges[i].lo && dt_bands[b].hi <= dt_cal_ranges[i].hi) { sel = i; break; }
+      if (dt_band_lo(b) >= dt_cal_ranges[i].lo && dt_band_hi(b) <= dt_cal_ranges[i].hi) { sel = i; break; }
     dt_go(V_CAL_SETUP, sel);
   } else {
     dt_select_band(b);
@@ -1296,12 +1320,12 @@ static int dt_band_step_target(int dir) {
   if (dt_band < DT_BAND_LORA_FIRST)     { first = DT_BAND_HF_FIRST;   end = DT_BAND_LORA_FIRST; }
   else if (dt_band < DT_BAND_SVC_FIRST) { first = DT_BAND_LORA_FIRST; end = DT_BAND_SVC_FIRST; }
   else                                  { first = DT_BAND_SVC_FIRST;  end = DT_BAND_COUNT; }
-  freq_t cur = dt_bands[dt_band].lo;
+  freq_t cur = dt_band_lo(dt_band);
   int best = -1;
   for (int b = first; b < end; b++) {
-    freq_t f = dt_bands[b].lo;
+    freq_t f = dt_band_lo(b);
     if (dir > 0 ? f <= cur : f >= cur) continue;
-    if (best >= 0 && (dir > 0 ? f >= dt_bands[best].lo : f <= dt_bands[best].lo)) continue;
+    if (best >= 0 && (dir > 0 ? f >= dt_band_lo(best) : f <= dt_band_lo(best))) continue;
     best = b;
   }
   return best;
@@ -1405,7 +1429,7 @@ static void dt_tune_apply(void) {
 static void dt_tune_open(void) {
   freq_t f = 14200000;
   if (dt_band >= 0) {
-    f = dt_target_freq ? dt_target_freq : dt_bands[dt_band].lo + (dt_bands[dt_band].hi - dt_bands[dt_band].lo) / 2;
+    f = dt_target_freq ? dt_target_freq : dt_band_center(dt_band);
     if (U.have && (U.res.flags & DTM_VALID) && !(U.res.flags & DTM_OPEN) &&
         U.res.f_dip >= frequency0 && U.res.f_dip <= frequency1) f = U.res.f_dip;   // start at the dip
   }
@@ -1527,6 +1551,13 @@ static void dt_select(void) {
       case S_JOG:    DT_CFG_FLAGS ^= DT_FLAG_JOG_REV; break;
       case S_TOUCH:  dt_touch_calibrate(); break;
       case S_REF:    DT_CFG_FLAGS ^= DT_FLAG_Z75; break;
+      case S_ITU: {
+        int r = dt_itu >= DT_ITU_R3 ? DT_ITU_R1 : dt_itu + 1;
+        dt_itu_store(r);
+        dt_itu_apply(r);
+        if (dt_band >= 0) dt_select_band(dt_band);   // refresh sweep to the region's band edges
+        break;
+      }
       case S_GEN:    if (++config._band_mode >= 3) config._band_mode = 0;
                      si5351_set_band_mode(config._band_mode); break;
       case S_DFU:
@@ -1598,7 +1629,7 @@ static void dt_move(int dir) {
     return;
   }
   if (U.view == V_CHECK) {                         // jog nudges the target frequency
-    freq_t span = dt_band >= 0 ? dt_bands[dt_band].hi - dt_bands[dt_band].lo : frequency1 - frequency0;
+    freq_t span = dt_band >= 0 ? dt_band_hi(dt_band) - dt_band_lo(dt_band) : frequency1 - frequency0;
     freq_t step = span / 50 ? span / 50 : 1;
     freq_t t = dt_target_freq ? dt_target_freq : get_sweep_frequency(ST_CENTER);
     if (dir > 0 && t + step <= frequency1) t += step;
@@ -1628,7 +1659,7 @@ static void dt_key(int k) {
       if (!dt_cal_ok()) {                           // CAL: calibrate this band's range
         int sel = dt_band >= 0 ? 3 : 0;
         for (int i = 0; dt_band >= 0 && i < DT_CAL_PRESETS; i++)
-          if (dt_bands[dt_band].lo >= dt_cal_ranges[i].lo && dt_bands[dt_band].hi <= dt_cal_ranges[i].hi) { sel = i; break; }
+          if (dt_band_lo(dt_band) >= dt_cal_ranges[i].lo && dt_band_hi(dt_band) <= dt_cal_ranges[i].hi) { sel = i; break; }
         dt_go(V_CAL_SETUP, sel);
       } else {                                      // SAVE, then show it in the list
         int i = dt_saved_add();
@@ -1787,8 +1818,12 @@ static void dt_touch(int lx, int ly) {
     return;
   }
   if (U.view == V_CHECK && y < DT_STATUS_H + 100) dt_go(V_MENU, M_CHECK);   // tap the SWR to open the menu
-  if (U.view == V_CHECK && y >= DT_CHECK_TARGET_Y && y < DT_CHECK_TARGET_Y + DT_CHECK_ROW_H) {   // tap TARGET: back to band center
-    dt_target_freq = dt_band >= 0 ? dt_bands[dt_band].lo + (dt_bands[dt_band].hi - dt_bands[dt_band].lo) / 2 : 0;
+  if (U.view == V_CHECK && y >= DT_CHECK_TARGET_Y && y < DT_CHECK_TARGET_Y + DT_CHECK_ROW_H) {   // tap TARGET: snap to the mode center
+    dt_mode_apply();
+    U.dirty = true;
+  }
+  if (U.view == V_CHECK && y >= DT_CHECK_MODE_Y && y < DT_CHECK_MODE_Y + DT_CHECK_MODE_H) {   // tap MODE: next band-plan segment
+    dt_mode_cycle(1);
     U.dirty = true;
   }
   if (U.view == V_TUNE && y < DT_STATUS_H + 100) dt_go(V_MENU, M_TUNE);
